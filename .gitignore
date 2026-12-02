@@ -1,0 +1,14 @@
+# Valori reali e segreti
+.env
+.env.*
+!.env.example
+
+# Dump e dati
+*.dump
+*.sql
+*.sql.gz
+
+# Python
+__pycache__/
+*.pyc
+.venv/

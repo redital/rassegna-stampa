@@ -1,0 +1,90 @@
+# Stack "rassegna": Postgres (pgvector) + Miniflux + servizio Python.
+# Nessuna rete esterna: gli altri stack (Ollama, n8n, Nginx Proxy Manager) comunicano
+# con questo tramite le porte pubblicate sull'host.
+services:
+  rassegna-db:
+    build:
+      context: ./db
+      args:
+        PG_TAG: ${PG_TAG:-pg17}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?imposta POSTGRES_PASSWORD}
+      # Usate solo dallo script di inizializzazione (primo avvio a volume vuoto)
+      MINIFLUX_DB_PASSWORD: ${MINIFLUX_DB_PASSWORD:?imposta MINIFLUX_DB_PASSWORD}
+      RASSEGNA_DB_PASSWORD: ${RASSEGNA_DB_PASSWORD:?imposta RASSEGNA_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      - internal
+    # Nessuna porta pubblicata: il database è raggiungibile solo dai container di questo stack.
+
+  rassegna-miniflux:
+    image: miniflux/miniflux:${MINIFLUX_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      rassegna-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://miniflux:${MINIFLUX_DB_PASSWORD}@rassegna-db/miniflux?sslmode=disable
+      RUN_MIGRATIONS: "1"
+      CREATE_ADMIN: "1"
+      ADMIN_USERNAME: ${MINIFLUX_ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${MINIFLUX_ADMIN_PASSWORD:?imposta MINIFLUX_ADMIN_PASSWORD}
+      BASE_URL: ${MINIFLUX_BASE_URL:?imposta MINIFLUX_BASE_URL}
+      POLLING_FREQUENCY: ${MINIFLUX_POLLING_MINUTES:-60}
+    ports:
+      - "${MINIFLUX_BIND_ADDR:-0.0.0.0}:${MINIFLUX_PORT:-8081}:8080"
+    healthcheck:
+      test: ["CMD", "/usr/bin/miniflux", "-healthcheck", "auto"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - internal
+
+  rassegna-service:
+    build: ./service
+    restart: unless-stopped
+    depends_on:
+      rassegna-db:
+        condition: service_healthy
+      rassegna-miniflux:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://rassegna:${RASSEGNA_DB_PASSWORD}@rassegna-db:5432/rassegna
+      MINIFLUX_URL: http://rassegna-miniflux:8080
+      MINIFLUX_API_KEY: ${MINIFLUX_API_KEY:-}
+      OLLAMA_URL: ${OLLAMA_URL:?imposta OLLAMA_URL}
+      N8N_CALLBACK_URL: ${N8N_CALLBACK_URL:-}
+      API_TOKEN: ${API_TOKEN:?imposta API_TOKEN}
+      CONFIG_DIR: /config
+    ports:
+      - "${SERVICE_BIND_ADDR:-0.0.0.0}:${SERVICE_PORT:-8000}:8000"
+    # Permette di usare http://host.docker.internal:<porta> per raggiungere i servizi
+    # pubblicati sull'host (Ollama, n8n) senza scrivere l'IP del server.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${CONFIG_DIR_HOST:-/srv/rassegna/config}:/config:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
