@@ -1,0 +1,119 @@
+# Esempio di configurazione della pipeline.
+#
+# Il file reale va nella cartella CONFIG_DIR_HOST dell'host (default /srv/rassegna/config)
+# con il nome pipeline.yaml. Questo è solo un esempio da copiare e adattare:
+# argomenti, soglie e descrizioni sono segnaposto.
+#
+# Viene riletto a ogni esecuzione: le modifiche hanno effetto senza riavviare il servizio.
+#
+# Variabili d'ambiente: ogni valore si può sovrascrivere con una variabile che ha prefisso
+# RASSEGNA__ e il percorso della chiave in maiuscolo, con "__" come separatore.
+# Esempi: RASSEGNA__MODELS__LLM=qwen2.5:3b
+#         RASSEGNA__LIMITS__GLOBAL__TARGET=20
+# Il valore è letto come YAML (numeri, booleani e liste funzionano).
+# Indirizzi e segreti (OLLAMA_URL, MINIFLUX_API_KEY, API_TOKEN...) arrivano solo dall'ambiente.
+
+collection:                     # la raccolta da Miniflux è sempre il primo passo, non sta in "pipeline"
+  window: since_last_run        # since_last_run | hours:<N>
+  max_age_hours: 48             # scarta articoli più vecchi (feed che ripubblicano voci vecchie)
+  max_entries: 1000             # tetto di voci lette per esecuzione
+  exclude_categories: []        # categorie Miniflux da ignorare del tutto
+
+models:
+  embedding: bge-m3
+  llm: qwen2.5:3b
+
+# L'ordine è quello di esecuzione. Ogni step si può togliere o rimettere senza toccare il codice.
+# Gli step non ancora implementati vengono saltati con un avviso.
+pipeline:
+  - blacklist
+  - embed
+  - assign_topics
+  - dedup
+  - embedding_cut
+  - llm_score
+  - select
+  - fetch_fulltext
+  - deliver
+
+steps:
+  blacklist:
+    categories: []              # categorie dei feed da escludere
+    keywords: []                # regex su titolo + estratto, senza distinzione di maiuscole
+    feeds: []                   # nomi o domini di fonti da escludere
+    url_patterns: []            # regex nell'URL, es. "/oroscopo/"
+
+  embed:
+    text: "{title}. {excerpt}"  # campi ammessi: title, excerpt, category, feed
+    max_chars: 1500
+    batch_size: 16
+
+  assign_topics:
+    min_similarity: 0.45        # sotto questa soglia verso ogni argomento l'articolo è scartato (da tarare)
+
+  dedup:
+    similarity: 0.90            # da tarare
+    keep: earliest              # earliest | preferred_source | longest_excerpt
+
+  embedding_cut:
+    max_input: 100              # se restano più di N articoli si tengono i primi N; altrimenti lo step è saltato
+
+  llm_score:
+    one_call_per_topic: true
+    temperature: 0
+    num_ctx: 4096
+    scale: [0, 10]              # punteggio intero
+
+  select:
+    ties: include_all           # a parità di punteggio si prendono tutti
+
+  fetch_fulltext:
+    via: miniflux               # solo per gli articoli selezionati
+
+  deliver:
+    mode: generated_feed        # il servizio pubblica un feed con gli articoli scelti
+
+limits:
+  global:
+    target: 20
+    tolerance: 2
+    enforce: false              # false = fuori intervallo genera solo un avviso
+
+# Tabella di valutazione di base, inserita nel prompt. Ogni argomento può avere la sua (campo rubric).
+defaults:
+  rubric: |
+    10: notizia di primo piano per questo argomento, da non perdere.
+    8-9: molto rilevante, vale la pena leggerla.
+    6-7: rilevante ma non importante.
+    3-5: marginale o solo di contorno.
+    0-2: non pertinente.
+
+# Per ogni argomento: description (per gli embedding e per il prompt), soglia, tetti.
+# categories: categorie Miniflux che assegnano l'argomento in modo deterministico.
+# min_items genera solo un avviso; max_items è il tetto per argomento.
+# require_any (facoltativo): se nessuna di queste parole compare, l'argomento non viene assegnato.
+topics:
+  politica:
+    description: >
+      Governo, parlamento, partiti, leggi e dibattito politico.
+    categories: []
+    min_score: 7
+    min_items: 1
+    max_items: 5
+
+  tecnologia:
+    description: >
+      Tecnologia, software, hardware e industria tecnologica.
+    categories: []
+    min_score: 7
+    min_items: 0
+    max_items: 4
+
+  sport:
+    description: >
+      Sport: risultati, competizioni e notizie dalle squadre.
+    categories: []
+    require_any: []
+    min_score: 9
+    min_items: 0
+    max_items: 3

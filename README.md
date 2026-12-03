@@ -9,8 +9,9 @@ tramite le porte che pubblicano sull'host.
 
 ```
 docker-compose.yml   stack: Postgres+pgvector, Miniflux, servizio Python
-db/                  immagine Postgres con script di inizializzazione dei database
-service/             servizio Python (per ora solo /live e /health)
+db/                  immagine Postgres: script di inizializzazione e schema SQL (db/schema)
+service/             servizio Python (raccolta, blacklist, embedding; gli altri step arrivano dopo)
+config.example/      esempio di configurazione della pipeline (pipeline.yaml)
 .env.example         elenco delle variabili da impostare
 ```
 
@@ -59,3 +60,44 @@ non solo su `127.0.0.1`. Se hai un firewall sull'host, deve consentire il traffi
   e `SERVICE_BIND_ADDR` per limitarle a un indirizzo specifico. L'API del servizio richiede comunque il token.
 - I file YAML di configurazione stanno sull'host in `CONFIG_DIR_HOST` (default `/srv/rassegna/config`),
   montata in sola lettura nel servizio.
+
+## Schema del database
+
+Lo schema è in `db/schema/001_schema.sql` e viene applicato da `db/init/20-schema.sh` solo al
+**primo avvio a volume vuoto**. Su un volume già inizializzato non parte da solo: dopo aver
+ridistribuito lo stack (l'immagine del database va ricostruita), applicalo a mano dalla console
+del container `rassegna-db`:
+
+```bash
+psql -v ON_ERROR_STOP=1 -U rassegna -d rassegna -f /opt/rassegna/schema/001_schema.sql
+```
+
+I comandi sono ripetibili (`IF NOT EXISTS`), quindi rilanciarlo non fa danni. L'endpoint `/health`
+segnala se lo schema risulta applicato.
+
+## Configurazione della pipeline
+
+Copia `config.example/pipeline.yaml` in `CONFIG_DIR_HOST` (default `/srv/rassegna/config`) come
+`pipeline.yaml` e adattalo. Il file viene riletto a ogni esecuzione, senza riavviare nulla.
+Ogni valore si può sovrascrivere con una variabile d'ambiente `RASSEGNA__<PERCORSO>`
+(es. `RASSEGNA__STEPS__EMBED__BATCH_SIZE=8`). Gli step ancora non implementati restano nell'elenco
+e vengono saltati con un avviso.
+
+## Esecuzione manuale
+
+Tutte le chiamate richiedono l'header `X-API-Token`.
+
+```bash
+H="X-API-Token: <API_TOKEN>"; U=http://<IP del server>:<SERVICE_PORT>
+
+curl -H "$H" $U/config/check                      # la configurazione è valida?
+curl -X POST -H "$H" $U/run                       # avvia una esecuzione (risponde subito con run_id)
+curl -H "$H" $U/runs/<run_id>                     # stato, statistiche per step, avvisi, errore
+curl -H "$H" $U/runs                              # ultime esecuzioni
+
+# per i test: rielabora anche gli articoli raccolti nelle ultime 24 ore
+curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"reprocess_hours": 24}' $U/run
+```
+
+Ogni articolo entra in una sola esecuzione conclusa con successo: se un'esecuzione fallisce, gli articoli
+raccolti restano in attesa e vengono ripresi dalla successiva. Una sola esecuzione alla volta.
