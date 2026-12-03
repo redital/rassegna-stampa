@@ -36,9 +36,14 @@ def _check_db() -> str:
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
             row = conn.execute(
-                "SELECT 1 FROM pg_extension WHERE extname = 'vector'"
+                "SELECT (SELECT 1 FROM pg_extension WHERE extname = 'vector'),"
+                " to_regclass('public.articles')"
             ).fetchone()
-        return "ok" if row else "connesso, ma pgvector non risulta installato"
+        if not row[0]:
+            return "connesso, ma pgvector non risulta installato"
+        if not row[1]:
+            return "connesso, ma lo schema non è stato applicato"
+        return "ok"
     except Exception as exc:  # noqa: BLE001
         return f"errore: {exc}"
 
