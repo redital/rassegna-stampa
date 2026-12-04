@@ -9,6 +9,7 @@ from . import db
 from .clients import MinifluxClient, OllamaClient
 from .context import RunContext
 from .steps import assign_topics, blacklist, collect, embed
+from .version import __version__
 
 log = logging.getLogger("rassegna.pipeline")
 
@@ -51,6 +52,7 @@ def execute(run_id: int, config: dict, reprocess_hours: float | None = None) -> 
         reprocess_hours=reprocess_hours,
     )
     status, error = "done", None
+    ctx.stats["service_version"] = __version__
     try:
         _run_step(ctx, "collect", collect.run)
         for name in config["pipeline"]:
@@ -59,7 +61,7 @@ def execute(run_id: int, config: dict, reprocess_hours: float | None = None) -> 
                 ctx.warnings.append({"step": name, "message": "step non ancora implementato, saltato"})
                 continue
             _run_step(ctx, name, fn)
-        db.save_run_articles(run_id, [(i.id, i.drop_reason, i.primary_topic) for i in ctx.items])
+        db.save_run_articles(run_id, [(i.id, i.drop_reason, i.primary_topic, {"drop_detail": i.detail, "topics": i.topics}) for i in ctx.items])
         ctx.stats["alive_at_end"] = len(ctx.alive())
     except Exception as exc:  # noqa: BLE001
         log.exception("run %s: fallita", run_id)

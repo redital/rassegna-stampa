@@ -73,14 +73,67 @@ def fail_stale_runs() -> int:
 
 
 def save_run_articles(run_id: int, rows: list[tuple]) -> None:
-    """rows: (article_id, drop_reason, topic_key)."""
+    """rows: (article_id, drop_reason, topic_key, detail_dict)."""
     with connect() as conn:
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO run_articles (run_id, article_id, drop_reason, topic_key)"
-                " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                [(run_id, a, r, t) for a, r, t in rows],
+                "INSERT INTO run_articles (run_id, article_id, drop_reason, topic_key, detail)"
+                " VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                [(run_id, a, r, t, _jsonb(d)) for a, r, t, d in rows],
             )
+
+
+def get_run_full(run_id: int) -> dict | None:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT id, started_at, finished_at, status, config, stats, warnings, error"
+            " FROM runs WHERE id = %s",
+            (run_id,),
+        ).fetchone()
+
+
+def run_articles_report(run_id: int) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT ra.article_id, ra.topic_key, ra.selected, ra.drop_reason, ra.rank, ra.detail,"
+            " a.miniflux_entry_id, a.feed_title, a.miniflux_category, a.title, a.url, a.excerpt,"
+            " a.published_at"
+            " FROM run_articles ra JOIN articles a ON a.id = ra.article_id"
+            " WHERE ra.run_id = %s ORDER BY ra.article_id",
+            (run_id,),
+        ).fetchall()
+
+
+def feedback_latest_for(article_ids: list[int]) -> list[dict]:
+    if not article_ids:
+        return []
+    with connect() as conn:
+        return conn.execute(
+            "SELECT article_id, topic_key, label, created_at FROM feedback_latest"
+            " WHERE article_id = ANY(%s)",
+            (article_ids,),
+        ).fetchall()
+
+
+def schema_problems() -> list[str]:
+    """Elenca cosa manca nello schema (vuoto = tutto a posto)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT (to_regclass('public.articles') IS NOT NULL) AS articles,"
+            " (to_regclass('public.state') IS NOT NULL) AS state,"
+            " EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'"
+            "         AND table_name = 'runs' AND column_name = 'stats') AS runs_stats,"
+            " EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'"
+            "         AND table_name = 'run_articles' AND column_name = 'detail') AS detail"
+        ).fetchone()
+    problems = []
+    if not row["articles"]:
+        problems.append("lo schema non è stato applicato (001)")
+    if not (row["state"] and row["runs_stats"]):
+        problems.append("manca la migrazione 002")
+    if not row["detail"]:
+        problems.append("manca la migrazione 003")
+    return problems
 
 
 # ---- stato ----

@@ -12,10 +12,10 @@ from contextlib import asynccontextmanager
 
 import httpx
 import psycopg
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from . import db, pipeline
+from . import db, pipeline, report
 from .config import ConfigError, load_config
 from .version import __version__
 
@@ -56,18 +56,12 @@ router = APIRouter(dependencies=[Depends(require_token)])
 
 def _check_db() -> str:
     try:
-        with psycopg.connect(os.environ.get("DATABASE_URL", ""), connect_timeout=5) as conn:
-            row = conn.execute(
-                "SELECT (SELECT 1 FROM pg_extension WHERE extname = 'vector'),"
-                " to_regclass('public.articles'), to_regclass('public.state')"
-            ).fetchone()
-        if not row[0]:
+        with db.connect() as conn:
+            vector = conn.execute("SELECT 1 AS x FROM pg_extension WHERE extname = 'vector'").fetchone()
+        if not vector:
             return "connesso, ma pgvector non risulta installato"
-        if not row[1]:
-            return "connesso, ma lo schema non è stato applicato"
-        if not row[2]:
-            return "connesso, ma lo schema non è aggiornato (manca la migrazione 002)"
-        return "ok"
+        problems = db.schema_problems()
+        return "ok" if not problems else "connesso, ma " + "; ".join(problems)
     except Exception as exc:  # noqa: BLE001
         return f"errore: {exc}"
 
@@ -144,6 +138,12 @@ def start_run(body: RunRequest | None = None) -> dict:
         cfg = load_config()
     except ConfigError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        problems = db.schema_problems()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"database non raggiungibile: {exc}") from exc
+    if problems:
+        raise HTTPException(status_code=503, detail="schema del database non aggiornato: " + "; ".join(problems))
     if not _run_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="c'è già un'esecuzione in corso")
     try:
@@ -168,6 +168,19 @@ def get_run(run_id: int) -> dict:
         raise HTTPException(status_code=404, detail="esecuzione non trovata")
     run["progress"] = (run.get("stats") or {}).get("progress")
     return run
+
+
+@router.get("/runs/{run_id}/report")
+def run_report(
+    run_id: int,
+    excerpt_chars: int = Query(300, ge=0, le=5000, description="Caratteri di estratto per articolo (0 = omesso)"),
+    config: bool = Query(True, description="Include la configurazione usata nell'esecuzione"),
+) -> dict:
+    """Report input/output di un'esecuzione, in JSON."""
+    result = report.build_report(run_id, excerpt_chars=excerpt_chars, include_config=config)
+    if result is None:
+        raise HTTPException(status_code=404, detail="esecuzione non trovata")
+    return result
 
 
 app.include_router(router)

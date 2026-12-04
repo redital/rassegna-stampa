@@ -95,6 +95,7 @@ curl -X POST -H "$H" $U/run                       # avvia una esecuzione (rispon
 curl -H "$H" $U/runs/<run_id>                     # stato, statistiche per step, avvisi, errore
                                                   # mentre gira: campo "progress" (step, fatti/totale, tempo, stima)
 curl -H "$H" $U/runs                              # ultime esecuzioni
+curl -H "$H" -o report.json $U/runs/<run_id>/report   # report input/output in JSON (vedi sotto)
 
 # per i test: rielabora anche gli articoli raccolti nelle ultime 24 ore
 curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"reprocess_hours": 24}' $U/run
@@ -110,3 +111,22 @@ il tempo trascorso, una stima del tempo rimasto e, per l'embedding, durata e car
 Gli stessi dati compaiono nei log del servizio. A fine esecuzione il report contiene anche
 `ollama_seconds`, `characters` e `chars_per_second` dello step embed, utili per capire se il tempo
 dipende dalla lunghezza dei testi.
+
+## Report input/output
+
+`GET /runs/<id>/report` restituisce un JSON con:
+
+- `run`: stato, durata, versione del servizio che l'ha eseguita;
+- `funnel`: articoli raccolti, scartati (con il conteggio per motivo), rimasti, selezionati;
+- `steps`: le statistiche di ogni step (tempi, conteggi, similarità per feed...);
+- `warnings` e, se non lo escludi, `config`: la configurazione YAML usata in quell'esecuzione;
+- `articles`: una voce per articolo, con i dati in ingresso (feed, categoria, titolo, URL, data, estratto)
+  e l'esito (argomenti con similarità e metodo, argomento prevalente, punteggi, selezionato, motivo di
+  scarto, posizione, eventuale feedback).
+
+Parametri facoltativi: `excerpt_chars` (default 300, `0` per ometterlo), `config=false` per escludere la configurazione.
+Il dettaglio è salvato per esecuzione, quindi due report sugli stessi articoli (ad esempio con soglie diverse)
+si possono confrontare per `article_id`.
+
+Le migrazioni 002 e 003 vanno applicate a mano sui database già inizializzati (vedi "Schema del database").
+`/health` e `POST /run` segnalano se ne manca una.
