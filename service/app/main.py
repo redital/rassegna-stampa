@@ -38,7 +38,16 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="rassegna-service", lifespan=lifespan,telemetry=False)
+app = FastAPI(
+    title="rassegna-service",
+    lifespan=lifespan,
+    telemetry={
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "auto_configure": False,
+    },
+)
 
 
 def require_token(x_api_token: str = Header(default="")) -> None:
