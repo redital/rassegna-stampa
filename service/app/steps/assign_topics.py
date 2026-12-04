@@ -52,7 +52,8 @@ def _ensure_profiles(conn, ctx: RunContext, topics: dict, model: str) -> tuple[l
     existing = db.profile_keys(conn, model)
     missing = [(k, v) for k, v in wanted.items() if k not in existing]
     if missing:
-        vectors = ctx.ollama.embed(model, [desc for _, (_, desc) in missing])
+        keep_alive = (ctx.config.get("models") or {}).get("keep_alive")
+        vectors = ctx.ollama.embed(model, [desc for _, (_, desc) in missing], keep_alive=keep_alive)
         for (composite, (key, _)), vector in zip(missing, vectors):
             db.insert_profile(conn, key, model, composite.split(":", 1)[1], vector)
     return list(wanted), len(missing)

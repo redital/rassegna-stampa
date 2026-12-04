@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from . import db, pipeline
 from .config import ConfigError, load_config
+from .version import __version__
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("rassegna")
@@ -92,6 +93,7 @@ def health() -> dict:
     miniflux = os.environ.get("MINIFLUX_URL", "")
     ollama = os.environ.get("OLLAMA_URL", "")
     return {
+        "version": __version__,
         "database": _check_db(),
         "miniflux": _check_http(f"{miniflux}/healthcheck" if miniflux else ""),
         "ollama": _check_http(f"{ollama}/" if ollama else ""),
@@ -164,6 +166,7 @@ def get_run(run_id: int) -> dict:
     run = db.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="esecuzione non trovata")
+    run["progress"] = (run.get("stats") or {}).get("progress")
     return run
 
 

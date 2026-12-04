@@ -23,9 +23,12 @@ IMPLEMENTED = {
 def _run_step(ctx: RunContext, name: str, fn) -> None:
     started = time.monotonic()
     log.info("run %s: step %s", ctx.run_id, name)
+    ctx.begin_step(name)
     result = fn(ctx)
     result["seconds"] = round(time.monotonic() - started, 2)
+    ctx.end_step()
     ctx.stats[name] = result
+    ctx.flush()
     log.info("run %s: step %s concluso in %.1fs", ctx.run_id, name, result["seconds"])
 
 

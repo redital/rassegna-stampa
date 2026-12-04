@@ -10,7 +10,7 @@ tramite le porte che pubblicano sull'host.
 ```
 docker-compose.yml   stack: Postgres+pgvector, Miniflux, servizio Python
 db/                  immagine Postgres: script di inizializzazione e schema SQL (db/schema)
-service/             servizio Python (raccolta, blacklist, embedding; gli altri step arrivano dopo)
+service/             servizio Python (raccolta, blacklist, embedding, assegnazione argomenti; gli altri step arrivano dopo)
 config.example/      esempio di configurazione della pipeline (pipeline.yaml)
 .env.example         elenco delle variabili da impostare
 ```
@@ -93,6 +93,7 @@ H="X-API-Token: <API_TOKEN>"; U=http://<IP del server>:<SERVICE_PORT>
 curl -H "$H" $U/config/check                      # la configurazione è valida?
 curl -X POST -H "$H" $U/run                       # avvia una esecuzione (risponde subito con run_id)
 curl -H "$H" $U/runs/<run_id>                     # stato, statistiche per step, avvisi, errore
+                                                  # mentre gira: campo "progress" (step, fatti/totale, tempo, stima)
 curl -H "$H" $U/runs                              # ultime esecuzioni
 
 # per i test: rielabora anche gli articoli raccolti nelle ultime 24 ore
@@ -101,3 +102,11 @@ curl -X POST -H "$H" -H "Content-Type: application/json" -d '{"reprocess_hours":
 
 Ogni articolo entra in una sola esecuzione conclusa con successo: se un'esecuzione fallisce, gli articoli
 raccolti restano in attesa e vengono ripresi dalla successiva. Una sola esecuzione alla volta.
+
+## Seguire l'avanzamento
+
+Durante un'esecuzione `GET /runs/<id>` mostra `progress`: lo step in corso, gli elementi fatti sul totale,
+il tempo trascorso, una stima del tempo rimasto e, per l'embedding, durata e caratteri dell'ultimo gruppo.
+Gli stessi dati compaiono nei log del servizio. A fine esecuzione il report contiene anche
+`ollama_seconds`, `characters` e `chars_per_second` dello step embed, utili per capire se il tempo
+dipende dalla lunghezza dei testi.

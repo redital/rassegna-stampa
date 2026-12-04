@@ -38,6 +38,15 @@ def finish_run(run_id: int, status: str, stats: dict, warnings: list, error: str
         )
 
 
+def update_run_progress(run_id: int, stats: dict, warnings: list) -> None:
+    """Salva le statistiche parziali mentre l'esecuzione è in corso."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE runs SET stats = %s, warnings = %s WHERE id = %s",
+            (_jsonb(stats), _jsonb(warnings), run_id),
+        )
+
+
 def get_run(run_id: int) -> dict | None:
     with connect() as conn:
         return conn.execute(

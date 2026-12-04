@@ -40,8 +40,11 @@ class OllamaClient:
     def close(self) -> None:
         self._client.close()
 
-    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
-        resp = self._client.post("/api/embed", json={"model": model, "input": texts})
+    def embed(self, model: str, texts: list[str], keep_alive: str | None = None) -> list[list[float]]:
+        payload = {"model": model, "input": texts}
+        if keep_alive:
+            payload["keep_alive"] = keep_alive
+        resp = self._client.post("/api/embed", json=payload)
         if resp.status_code >= 400:
             raise RuntimeError(f"Ollama /api/embed: HTTP {resp.status_code}: {resp.text[:300]}")
         vectors = resp.json().get("embeddings")
