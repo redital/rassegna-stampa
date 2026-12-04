@@ -1,4 +1,6 @@
 """Client HTTP per Miniflux e Ollama."""
+import json
+
 import httpx
 
 
@@ -51,3 +53,37 @@ class OllamaClient:
         if not vectors or len(vectors) != len(texts):
             raise RuntimeError("Ollama ha restituito un numero di vettori inatteso")
         return vectors
+
+    def chat_json(
+        self,
+        model: str,
+        prompt: str,
+        schema: dict,
+        *,
+        temperature: float = 0,
+        num_ctx: int = 2048,
+        keep_alive: str | None = None,
+        timeout: float | None = None,
+    ) -> dict:
+        """Una domanda al modello con risposta vincolata a uno schema JSON."""
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "format": schema,
+            "options": {"temperature": temperature, "num_ctx": num_ctx},
+        }
+        if keep_alive:
+            payload["keep_alive"] = keep_alive
+        kwargs = {"timeout": timeout} if timeout else {}
+        resp = self._client.post("/api/chat", json=payload, **kwargs)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Ollama /api/chat: HTTP {resp.status_code}: {resp.text[:300]}")
+        content = (resp.json().get("message") or {}).get("content", "")
+        try:
+            data = json.loads(content)
+        except ValueError as exc:
+            raise RuntimeError(f"risposta del modello non in JSON: {content[:200]!r}") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(f"risposta del modello inattesa: {content[:200]!r}")
+        return data

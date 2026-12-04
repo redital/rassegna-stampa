@@ -24,6 +24,8 @@ class Item:
     detail: str | None = None
     # argomenti assegnati: {"topic_key", "similarity", "assigned_by", "is_primary"}
     topics: list = field(default_factory=list)
+    # dettaglio dell'assegnazione (metodo, punteggi, vicini, giudizio dell'LLM) per il report
+    assignment: dict | None = None
 
     @property
     def primary_topic(self) -> str | None:

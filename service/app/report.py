@@ -37,6 +37,7 @@ def build_report(run_id: int, excerpt_chars: int = 300, include_config: bool = T
             "published_at": r["published_at"],
             "topics": detail.get("topics", []),
             "primary_topic": r["topic_key"],
+            "assignment": detail.get("assignment"),
             "scores": detail.get("scores", []),
             "selected": bool(r["selected"]),
             "drop_reason": r["drop_reason"],

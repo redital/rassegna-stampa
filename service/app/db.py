@@ -124,7 +124,8 @@ def schema_problems() -> list[str]:
             " EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'"
             "         AND table_name = 'runs' AND column_name = 'stats') AS runs_stats,"
             " EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'"
-            "         AND table_name = 'run_articles' AND column_name = 'detail') AS detail"
+            "         AND table_name = 'run_articles' AND column_name = 'detail') AS detail,"
+            " (to_regclass('public.examples') IS NOT NULL) AS examples"
         ).fetchone()
     problems = []
     if not row["articles"]:
@@ -133,6 +134,8 @@ def schema_problems() -> list[str]:
         problems.append("manca la migrazione 002")
     if not row["detail"]:
         problems.append("manca la migrazione 003")
+    if not row["examples"]:
+        problems.append("manca la migrazione 004")
     return problems
 
 
@@ -262,3 +265,125 @@ def save_article_topics(conn, article_ids: list[int], rows: list[tuple]) -> None
             " VALUES (%s, %s, %s, %s, %s)",
             rows,
         )
+
+
+# ---- esempi e k-NN ----
+
+def count_examples(conn, model: str, subtopics: list[str]) -> int:
+    row = conn.execute(
+        "SELECT count(*) AS n FROM examples WHERE model = %s AND subtopic = ANY(%s)",
+        (model, subtopics),
+    ).fetchone()
+    return row["n"]
+
+
+def knn_neighbors(conn, ids: list[int], model: str, k: int, subtopics: list[str]) -> dict[int, list[dict]]:
+    """Per ogni articolo, i k esempi più simili (esclusa la copia di sé stesso)."""
+    if not ids or not subtopics:
+        return {}
+    rows = conn.execute(
+        "SELECT a.article_id, n.id AS example_id, n.subtopic, n.similarity"
+        " FROM embeddings a"
+        " CROSS JOIN LATERAL ("
+        "   SELECT ex.id, ex.subtopic, 1 - (ex.embedding <=> a.embedding) AS similarity"
+        "   FROM examples ex"
+        "   WHERE ex.model = %(model)s AND ex.subtopic = ANY(%(subs)s)"
+        "     AND ex.article_id IS DISTINCT FROM a.article_id"
+        "   ORDER BY ex.embedding <=> a.embedding"
+        "   LIMIT %(k)s"
+        " ) n"
+        " WHERE a.model = %(model)s AND a.article_id = ANY(%(ids)s)"
+        " ORDER BY a.article_id, n.similarity DESC",
+        {"model": model, "subs": subtopics, "k": k, "ids": ids},
+    ).fetchall()
+    out: dict[int, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["article_id"], []).append(
+            {"example_id": r["example_id"], "subtopic": r["subtopic"], "similarity": float(r["similarity"])}
+        )
+    return out
+
+
+def add_article_examples(conn, subtopic: str, source: str, article_ids: list[int], model: str) -> tuple[list[int], int]:
+    """Copia l'embedding degli articoli tra gli esempi. Restituisce (id trovati, nuovi inseriti)."""
+    found = [
+        r["article_id"]
+        for r in conn.execute(
+            "SELECT article_id FROM embeddings WHERE model = %s AND article_id = ANY(%s)",
+            (model, article_ids),
+        ).fetchall()
+    ]
+    added = 0
+    for article_id in found:
+        cur = conn.execute(
+            "INSERT INTO examples (subtopic, source, article_id, model, embedding)"
+            " SELECT %s, %s, e.article_id, e.model, e.embedding FROM embeddings e"
+            " WHERE e.article_id = %s AND e.model = %s ON CONFLICT DO NOTHING",
+            (subtopic, source, article_id, model),
+        )
+        added += cur.rowcount
+    return found, added
+
+
+def add_text_example(conn, subtopic: str, source: str, text: str, text_hash: str, model: str, vector) -> int:
+    cur = conn.execute(
+        "INSERT INTO examples (subtopic, source, text, text_hash, model, embedding)"
+        " VALUES (%s, %s, %s, %s, %s, %s::vector) ON CONFLICT DO NOTHING",
+        (subtopic, source, text, text_hash, model, vector_literal(vector)),
+    )
+    return cur.rowcount
+
+
+def examples_summary(conn, model: str) -> list[dict]:
+    return conn.execute(
+        "SELECT subtopic, source, count(*) AS n FROM examples WHERE model = %s GROUP BY 1, 2 ORDER BY 1, 2",
+        (model,),
+    ).fetchall()
+
+
+def delete_examples(conn, model: str, source: str | None, subtopic: str | None) -> int:
+    cur = conn.execute(
+        "DELETE FROM examples WHERE model = %s AND (%s::text IS NULL OR source = %s)"
+        " AND (%s::text IS NULL OR subtopic = %s)",
+        (model, source, source, subtopic, subtopic),
+    )
+    return cur.rowcount
+
+
+def embeddings_for_clustering(conn, model: str, hours: float, limit: int) -> list[dict]:
+    return conn.execute(
+        "SELECT a.id AS article_id, a.title, a.feed_title, a.miniflux_category AS category,"
+        " e.embedding::text AS embedding"
+        " FROM articles a JOIN embeddings e ON e.article_id = a.id AND e.model = %s"
+        " WHERE a.fetched_at > now() - make_interval(secs => %s) AND a.blacklisted_by IS NULL"
+        " ORDER BY a.id DESC LIMIT %s",
+        (model, hours * 3600, limit),
+    ).fetchall()
+
+
+def primary_topics_for(conn, ids: list[int]) -> dict[int, str]:
+    rows = conn.execute(
+        "SELECT article_id, topic_key FROM article_topics WHERE is_primary AND article_id = ANY(%s)",
+        (ids,),
+    ).fetchall()
+    return {r["article_id"]: r["topic_key"] for r in rows}
+
+
+# ---- giudizi dell'LLM ----
+
+def get_judgment(conn, article_id: int, cache_key: str):
+    row = conn.execute(
+        "SELECT chosen, seconds FROM llm_judgments WHERE article_id = %s AND cache_key = %s",
+        (article_id, cache_key),
+    ).fetchone()
+    return row
+
+
+def save_judgment(conn, article_id: int, cache_key: str, model: str, candidates: list, chosen: list, seconds: float) -> None:
+    conn.execute(
+        "INSERT INTO llm_judgments (article_id, cache_key, model, candidates, chosen, seconds)"
+        " VALUES (%s, %s, %s, %s, %s, %s)"
+        " ON CONFLICT (article_id, cache_key) DO UPDATE SET chosen = EXCLUDED.chosen,"
+        " seconds = EXCLUDED.seconds, created_at = now()",
+        (article_id, cache_key, model, _jsonb(candidates), _jsonb(chosen), seconds),
+    )

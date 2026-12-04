@@ -15,7 +15,8 @@ import psycopg
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from . import db, pipeline, report
+from . import db, examples, pipeline, report
+from .clients import OllamaClient
 from .config import ConfigError, load_config
 from .version import __version__
 
@@ -154,6 +155,74 @@ def start_run(body: RunRequest | None = None) -> dict:
     reprocess = body.reprocess_hours if body else None
     threading.Thread(target=_worker, args=(run_id, cfg, reprocess), daemon=True).start()
     return {"run_id": run_id, "status": "running"}
+
+
+# ---- esempi etichettati e proposta di sotto-topic ----
+
+class ExampleItem(BaseModel):
+    subtopic: str = Field(min_length=1)
+    article_ids: list[int] = Field(default_factory=list, description="Articoli già nel database da usare come esempi")
+    texts: list[str] = Field(default_factory=list, description="Frasi libere da usare come esempi")
+
+
+class ExamplesRequest(BaseModel):
+    source: str = "manual"
+    examples: list[ExampleItem]
+
+
+def _dump(model: BaseModel) -> dict:
+    return model.model_dump() if hasattr(model, "model_dump") else model.dict()
+
+
+def _config_or_422() -> dict:
+    try:
+        return load_config()
+    except ConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/examples")
+def add_examples(body: ExamplesRequest, allow_unmapped: bool = False) -> dict:
+    """Aggiunge esempi etichettati con un sotto-topic (da articoli esistenti o da testo)."""
+    cfg = _config_or_422()
+    ollama = OllamaClient(os.environ["OLLAMA_URL"]) if os.environ.get("OLLAMA_URL") else None
+    try:
+        return examples.add_examples(cfg, ollama, body.source, [_dump(e) for e in body.examples], allow_unmapped)
+    except examples.ExamplesError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        if ollama:
+            ollama.close()
+
+
+@router.get("/examples/summary")
+def examples_summary() -> dict:
+    return examples.summary(_config_or_422())
+
+
+@router.delete("/examples")
+def delete_examples(
+    source: str | None = None,
+    subtopic: str | None = None,
+    everything: bool = Query(False, alias="all"),
+) -> dict:
+    if not (source or subtopic or everything):
+        raise HTTPException(status_code=422, detail="indica source, subtopic oppure all=true")
+    return {"deleted": examples.delete(_config_or_422(), source, subtopic)}
+
+
+@router.get("/examples/propose")
+def examples_propose(
+    k: int = Query(20, ge=2, le=200, description="Numero di gruppi"),
+    hours: float = Query(168, gt=0, description="Articoli raccolti nelle ultime N ore"),
+    samples: int = Query(5, ge=1, le=30, description="Titoli di esempio per gruppo"),
+    seed: int = 0,
+) -> dict:
+    """Raggruppa gli articoli per somiglianza (k-means sugli embedding) per aiutare a definire i sotto-topic."""
+    try:
+        return examples.propose_clusters(_config_or_422(), k, hours, samples, seed)
+    except examples.ExamplesError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/runs")

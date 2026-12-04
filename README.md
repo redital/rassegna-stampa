@@ -10,7 +10,7 @@ tramite le porte che pubblicano sull'host.
 ```
 docker-compose.yml   stack: Postgres+pgvector, Miniflux, servizio Python
 db/                  immagine Postgres: script di inizializzazione e schema SQL (db/schema)
-service/             servizio Python (raccolta, blacklist, embedding, assegnazione argomenti; gli altri step arrivano dopo)
+service/             servizio Python (raccolta, blacklist, embedding, assegnazione argomenti con k-NN e giudice LLM; gli altri step arrivano dopo)
 config.example/      esempio di configurazione della pipeline (pipeline.yaml)
 .env.example         elenco delle variabili da impostare
 ```
@@ -128,5 +128,44 @@ Parametri facoltativi: `excerpt_chars` (default 300, `0` per ometterlo), `config
 Il dettaglio è salvato per esecuzione, quindi due report sugli stessi articoli (ad esempio con soglie diverse)
 si possono confrontare per `article_id`.
 
-Le migrazioni 002 e 003 vanno applicate a mano sui database già inizializzati (vedi "Schema del database").
+Le migrazioni 002, 003 e 004 vanno applicate a mano sui database già inizializzati (vedi "Schema del database").
 `/health` e `POST /run` segnalano se ne manca una.
+
+## Assegnazione degli argomenti: k-NN e giudice LLM
+
+`steps.assign_topics.method`: `auto` (default), `knn` o `similarity`. Con `auto` si usa il k-NN quando gli
+esempi con un sotto-topic mappato sono almeno `knn.min_examples`, altrimenti la somiglianza con le descrizioni.
+
+**Score.** Per un articolo si prendono i `k` esempi più simili. Lo score di un macro-topic è la somma delle
+similarità (elevate a `weight_power`) dei vicini che appartengono a quel macro-topic, divisa per `k`: cresce con
+la similarità e con il numero di vicini. Passano i macro-topic con score >= `min_score`, al massimo `max_topics`;
+con `max_drop_from_top` > 0 si scartano quelli che distano dal primo più di quel valore (0 = nessun limite).
+Nella tabella `article_topics` la colonna `similarity` contiene questo score.
+
+**Giudice LLM** (`llm_judge`). Si chiama solo nei casi dubbi: il miglior score è in `[min_score, min_score +
+gray_margin)` oppure due candidati distano meno di `close_margin`. Il modello sceglie tra i soli candidati sopra la
+soglia (può scartarli tutti) con una risposta vincolata a JSON. Le risposte sono in cache (articolo, candidati,
+prompt, modello), `max_calls` limita le chiamate per esecuzione, `on_error` decide cosa fare se il modello non risponde.
+
+**Come si parte**
+
+1. Con nessun esempio, `auto` usa le descrizioni. Lancia qualche esecuzione per avere articoli.
+2. `GET /examples/propose?k=20&hours=168` raggruppa gli articoli per somiglianza (k-means): per ogni gruppo
+   dimensione, coesione, feed, macro-topic attuali, titoli d'esempio e `article_ids`.
+3. Definisci i sotto-topic nel dizionario `subtopics` (in `pipeline.yaml` o in `subtopics.yaml` accanto) e
+   aggiungi gli esempi con `POST /examples`.
+4. Quando gli esempi mappati raggiungono `min_examples`, `auto` passa al k-NN. Un macro-topic senza esempi non può
+   essere assegnato dal k-NN: il report e un avviso lo segnalano.
+
+```bash
+# esempi da articoli già nel database e da frasi libere
+curl -X POST -H "$H" -H "Content-Type: application/json" $U/examples -d '{"source":"manual","examples":[
+  {"subtopic":"tech:domotica","article_ids":[12,15,31]},
+  {"subtopic":"politica:elezioni","texts":["Il governo convoca le elezioni anticipate"]}]}'
+
+curl -H "$H" $U/examples/summary                  # conteggi per sotto-topic e macro-topic, k-NN attivo?
+curl -X DELETE -H "$H" "$U/examples?subtopic=tech:domotica"   # oppure ?source=... oppure ?all=true
+```
+
+I sotto-topic non presenti in `subtopics` vengono rifiutati (422) salvo `?allow_unmapped=true`.
+Un articolo non conta mai come vicino di sé stesso, anche se è tra gli esempi.

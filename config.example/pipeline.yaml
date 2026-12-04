@@ -22,6 +22,7 @@ collection:                     # la raccolta da Miniflux è sempre il primo pas
 models:
   embedding: bge-m3
   llm: qwen2.5:3b
+  # keep_alive: 10m             # facoltativo: quanto Ollama tiene il modello in memoria dopo ogni richiesta
 
 # L'ordine è quello di esecuzione. Ogni step si può togliere o rimettere senza toccare il codice.
 # Gli step non ancora implementati vengono saltati con un avviso.
@@ -49,8 +50,27 @@ steps:
     batch_size: 16
 
   assign_topics:
-    min_similarity: 0.45        # sotto questa soglia verso ogni argomento l'articolo è scartato (da tarare)
+    method: auto                # auto | knn | similarity
+    min_similarity: 0.45        # metodo "similarity": soglia di somiglianza con le descrizioni degli argomenti
     diagnostics: true           # il report dello step mostra, per ogni feed, l'argomento prevalente
+    knn:
+      k: 7                      # vicini considerati per articolo
+      min_examples: 30          # sotto questo numero di esempi mappati, "auto" usa il metodo similarity
+      weight_power: 1.0         # peso di ogni vicino = similarità^p
+      min_score: 0.20           # provvisorio: soglia minima dello score del macro-topic (da tarare)
+      max_topics: 3             # tetto di macro-topic per articolo
+      max_drop_from_top: 0      # 0 = passano tutti sopra la soglia; >0 = scarta chi dista dal primo più di così
+    llm_judge:                  # l'LLM interviene solo sui casi dubbi
+      enabled: true
+      gray_margin: 0.05         # provvisorio: zona grigia = miglior score in [min_score, min_score + gray_margin)
+      close_margin: 0.03        # provvisorio: candidati entro questa distanza l'uno dall'altro
+      max_candidates: 4
+      max_chars: 800            # estratto passato al modello
+      max_calls: 150            # tetto di chiamate LLM per esecuzione
+      timeout_seconds: 180
+      num_ctx: 2048
+      on_error: keep_knn        # keep_knn (si tiene il risultato k-NN) | drop (si scarta l'articolo)
+      # prompt: ...             # facoltativo; campi: {candidates} {title} {excerpt} {max_topics}
 
   dedup:
     similarity: 0.90            # da tarare
@@ -88,6 +108,13 @@ defaults:
     6-7: rilevante ma non importante.
     3-5: marginale o solo di contorno.
     0-2: non pertinente.
+
+# Dizionario sotto-topic -> macro-topic (chiavi di "topics"). Gli esempi etichettati con un sotto-topic
+# (POST /examples) alimentano il classificatore k-NN. Si può tenere anche in un file separato
+# subtopics.yaml nella stessa cartella: le sue voci prevalgono.
+subtopics: {}
+#  politica:parlamento: politica
+#  tech:domotica: tecnologia
 
 # Per ogni argomento: description (per gli embedding e per il prompt), soglia, tetti.
 # categories: categorie Miniflux che assegnano l'argomento in modo deterministico.
