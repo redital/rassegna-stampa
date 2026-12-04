@@ -64,13 +64,13 @@ def fail_stale_runs() -> int:
 
 
 def save_run_articles(run_id: int, rows: list[tuple]) -> None:
-    """rows: (article_id, drop_reason)."""
+    """rows: (article_id, drop_reason, topic_key)."""
     with connect() as conn:
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO run_articles (run_id, article_id, drop_reason) VALUES (%s, %s, %s)"
-                " ON CONFLICT DO NOTHING",
-                [(run_id, a, r) for a, r in rows],
+                "INSERT INTO run_articles (run_id, article_id, drop_reason, topic_key)"
+                " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                [(run_id, a, r, t) for a, r, t in rows],
             )
 
 
@@ -153,3 +153,50 @@ def insert_embedding(conn, article_id: int, model: str, vector) -> None:
         " ON CONFLICT DO NOTHING",
         (article_id, model, vector_literal(vector)),
     )
+
+
+# ---- argomenti ----
+
+def profile_keys(conn, model: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT topic_key || ':' || description_hash AS k FROM topic_profiles WHERE model = %s",
+        (model,),
+    ).fetchall()
+    return {r["k"] for r in rows}
+
+
+def insert_profile(conn, topic_key: str, model: str, description_hash: str, vector) -> None:
+    conn.execute(
+        "INSERT INTO topic_profiles (topic_key, model, description_hash, embedding)"
+        " VALUES (%s, %s, %s, %s::vector) ON CONFLICT DO NOTHING",
+        (topic_key, model, description_hash, vector_literal(vector)),
+    )
+
+
+def similarities(conn, ids: list[int], model: str, keys: list[str]) -> dict[int, dict[str, float]]:
+    """Similarità coseno tra ogni articolo e le descrizioni correnti degli argomenti."""
+    rows = conn.execute(
+        "SELECT e.article_id, tp.topic_key, 1 - (e.embedding <=> tp.embedding) AS similarity"
+        " FROM embeddings e JOIN topic_profiles tp ON tp.model = e.model"
+        " WHERE e.model = %s AND e.article_id = ANY(%s)"
+        " AND (tp.topic_key || ':' || tp.description_hash) = ANY(%s)",
+        (model, ids, keys),
+    ).fetchall()
+    out: dict[int, dict[str, float]] = {}
+    for r in rows:
+        out.setdefault(r["article_id"], {})[r["topic_key"]] = float(r["similarity"])
+    return out
+
+
+def save_article_topics(conn, article_ids: list[int], rows: list[tuple]) -> None:
+    """Sostituisce gli argomenti degli articoli indicati.
+
+    rows: (article_id, topic_key, similarity, is_primary, assigned_by).
+    """
+    conn.execute("DELETE FROM article_topics WHERE article_id = ANY(%s)", (article_ids,))
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO article_topics (article_id, topic_key, similarity, is_primary, assigned_by)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            rows,
+        )

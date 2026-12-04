@@ -50,6 +50,7 @@ steps:
 
   assign_topics:
     min_similarity: 0.45        # sotto questa soglia verso ogni argomento l'articolo è scartato (da tarare)
+    diagnostics: true           # il report dello step mostra, per ogni feed, l'argomento prevalente
 
   dedup:
     similarity: 0.90            # da tarare
@@ -91,7 +92,8 @@ defaults:
 # Per ogni argomento: description (per gli embedding e per il prompt), soglia, tetti.
 # categories: categorie Miniflux che assegnano l'argomento in modo deterministico.
 # min_items genera solo un avviso; max_items è il tetto per argomento.
-# require_any (facoltativo): se nessuna di queste parole compare, l'argomento non viene assegnato.
+# require_any (facoltativo): regex (senza distinzione di maiuscole); se nessuna compare in titolo + estratto,
+# l'argomento non viene assegnato. Usa i confini di parola, es. '\bnazional[ei]\b'.
 topics:
   politica:
     description: >

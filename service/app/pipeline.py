@@ -8,7 +8,7 @@ import httpx
 from . import db
 from .clients import MinifluxClient, OllamaClient
 from .context import RunContext
-from .steps import blacklist, collect, embed
+from .steps import assign_topics, blacklist, collect, embed
 
 log = logging.getLogger("rassegna.pipeline")
 
@@ -16,6 +16,7 @@ log = logging.getLogger("rassegna.pipeline")
 IMPLEMENTED = {
     "blacklist": blacklist.run,
     "embed": embed.run,
+    "assign_topics": assign_topics.run,
 }
 
 
@@ -55,7 +56,7 @@ def execute(run_id: int, config: dict, reprocess_hours: float | None = None) -> 
                 ctx.warnings.append({"step": name, "message": "step non ancora implementato, saltato"})
                 continue
             _run_step(ctx, name, fn)
-        db.save_run_articles(run_id, [(i.id, i.drop_reason) for i in ctx.items])
+        db.save_run_articles(run_id, [(i.id, i.drop_reason, i.primary_topic) for i in ctx.items])
         ctx.stats["alive_at_end"] = len(ctx.alive())
     except Exception as exc:  # noqa: BLE001
         log.exception("run %s: fallita", run_id)

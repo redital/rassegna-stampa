@@ -17,6 +17,15 @@ class Item:
     published_at: datetime | None
     drop_reason: str | None = None
     detail: str | None = None
+    # argomenti assegnati: {"topic_key", "similarity", "assigned_by", "is_primary"}
+    topics: list = field(default_factory=list)
+
+    @property
+    def primary_topic(self) -> str | None:
+        for t in self.topics:
+            if t["is_primary"]:
+                return t["topic_key"]
+        return None
 
 
 @dataclass

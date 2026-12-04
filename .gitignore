@@ -1,11 +1,10 @@
 # Valori reali e segreti
 .env
 .env.*
-!.env.example
+.env.example
 
 # Dump e dati
 *.dump
-*.sql
 *.sql.gz
 
 # Python
